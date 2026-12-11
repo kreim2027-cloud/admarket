@@ -1012,7 +1012,7 @@ route('request/:id', async ({id}) => {
   const { data: r } = await sb.from('ad_requests').select('*').eq('id', id).maybeSingle();
   if(!r){ $('#app').innerHTML = topbar(meButton()) + '<div class="empty">الطلب غير موجود</div>'; return; }
   const { data: resp } = await sb.from('ad_request_responses').select('*').eq('request_id', id).order('created_at', { ascending:false });
-  const refWork = r.reference_work_id ? (await sb.from('works').select('id,title,poster_path,price_egp,delivery_days').eq('id', r.reference_work_id).maybeSingle()).data : null;
+  const refWork = r.reference_work_id ? (await sb.from('works').select('id,title,poster_path,price_egp,delivery_days,creator_id').eq('id', r.reference_work_id).maybeSingle()).data : null;
   const pm = await mapByIds('profiles', [r.client_id, ...(resp||[]).map(x => x.creator_id)], 'id,display_name,avatar_url');
   const isOwner = state.profile && state.profile.id === r.client_id;
   const isCreator = state.profile && state.profile.role === 'creator';
@@ -1061,7 +1061,7 @@ route('request/:id', async ({id}) => {
     b.disabled = true; b.textContent = 'جارٍ التحويل لطلب...';
     try {
       const creatorId = b.dataset.creator, price = Number(b.dataset.price);
-      let workId = r.reference_work_id;
+      let workId = (r.reference_work_id && refWork && refWork.creator_id === creatorId) ? r.reference_work_id : null;
       if(!workId){
         const { data: cw } = await sb.from('works').select('id').eq('creator_id', creatorId).eq('is_active', true).order('created_at', { ascending:false }).limit(1);
         workId = cw && cw[0] ? cw[0].id : null;
