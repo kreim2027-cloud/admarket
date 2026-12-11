@@ -349,16 +349,19 @@ route('upload', async () => {
     </div>`;
 
   const vmeta = { duration:null, width:null, height:null, aspect:null, posterBlob:null };
-  $('#f-video').onchange = async (e) => {
+  let probePromise = null;
+  $('#f-video').onchange = (e) => {
     const f = e.target.files[0]; if(!f) return;
-    $('#f-info').textContent = `${f.name} — ${(f.size/1048576).toFixed(1)} ميجا`;
-    if(f.size > 50*1024*1024){ $('#f-err').textContent = 'الحد الأقصى 50 ميجا على الخطة المجانية.'; return; }
+    const mb = (f.size/1048576).toFixed(1);
     $('#f-err').textContent = '';
-    try {
-      const meta = await probeVideo(f);
+    if(f.size > 50*1024*1024){ $('#f-err').textContent = 'الحد الأقصى 50 ميجا على الخطة المجانية.'; return; }
+    $('#f-info').innerHTML = esc(f.name) + ' — <span dir="ltr">' + mb + ' MB</span> · جارٍ قراءة الفيديو...';
+    probePromise = probeVideo(f).then(meta => {
       Object.assign(vmeta, meta);
-      $('#f-info').textContent += ` · ${meta.width}×${meta.height} · ${dur(meta.duration)}`;
-    } catch(e){ console.warn(e); }
+      $('#f-info').innerHTML = esc(f.name) + ' — <span dir="ltr">' + mb + ' MB</span>' +
+        (meta.width ? ' · <span dir="ltr">' + meta.width + '×' + meta.height + ' · ' + dur(meta.duration) + '</span>' : '');
+      return meta;
+    }).catch(err => { console.warn(err); $('#f-info').innerHTML = esc(f.name) + ' — <span dir="ltr">' + mb + ' MB</span>'; return null; });
   };
 
   $('#f-send').onclick = async () => {
@@ -370,7 +373,8 @@ route('upload', async () => {
     if(!file) return err.textContent = 'اختر ملف الفيديو';
     if(!title) return err.textContent = 'اكتب عنوان العمل';
     if(!(price >= 0)) return err.textContent = 'اكتب سعراً صحيحاً';
-    const btn = $('#f-send'); btn.disabled = true;
+    const btn = $('#f-send'); btn.disabled = true; btn.textContent = 'جارٍ النشر...';
+    if(probePromise){ try { await probePromise; } catch(e){} }
     const uid = state.session.user.id;
     const token = state.session.access_token;
     const ext = (file.name.split('.').pop() || 'mp4').toLowerCase();
@@ -383,7 +387,7 @@ route('upload', async () => {
       if(vmeta.posterBlob){
         const pp = `${uid}/${crypto.randomUUID()}.jpg`;
         const up = await sb.storage.from(BUCKET).upload(pp, vmeta.posterBlob, { contentType:'image/jpeg' });
-        if(!up.error) poster_path = pp;
+        if(!up.error) poster_path = pp; else console.warn(up.error);
       }
       ppct.textContent = 'جارٍ حفظ بيانات العمل...';
       const { data, error } = await sb.from('works').insert({
@@ -398,7 +402,7 @@ route('upload', async () => {
       go('#/work/' + data.id);
     } catch(e){
       console.error(e);
-      btn.disabled = false;
+      btn.disabled = false; btn.textContent = 'نشر العمل';
       ppct.textContent = '';
       err.textContent = 'فشل الرفع: ' + (e.message || 'خطأ غير معروف') + ' — لم يُنشر العمل.';
       pbar.style.background = '#d9534f';
@@ -410,28 +414,42 @@ function probeVideo(file){
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const v = document.createElement('video');
-    v.preload = 'metadata'; v.muted = true; v.src = url;
-    const done = () => {
-      const w = v.videoWidth, h = v.videoHeight, d = v.duration;
-      const g = gcd(w, h) || 1;
-      const aspect = w && h ? `${w/g}:${h/g}` : null;
-      const seekTo = Math.min(1, (d||1)/2);
-      const grab = () => {
-        try {
-          const cv = document.createElement('canvas');
-          const scale = Math.min(1, 720 / (w||720));
-          cv.width = Math.round((w||720)*scale); cv.height = Math.round((h||1280)*scale);
-          cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
-          cv.toBlob(b => { URL.revokeObjectURL(url); resolve({ duration:d, width:w, height:h, aspect, posterBlob:b }); }, 'image/jpeg', 0.82);
-        } catch(e){ URL.revokeObjectURL(url); resolve({ duration:d, width:w, height:h, aspect, posterBlob:null }); }
-      };
-      v.onseeked = grab;
-      try { v.currentTime = seekTo; } catch(e){ grab(); }
-      setTimeout(grab, 2500);
+    v.muted = true; v.playsInline = true; v.preload = 'auto';
+    let done = false;
+    const out = (posterBlob) => {
+      if(done) return; done = true;
+      const w = v.videoWidth || 0, h = v.videoHeight || 0;
+      const d = isFinite(v.duration) ? v.duration : null;
+      let aspect = null;
+      if(w && h){ const g = gcd(w, h) || 1; aspect = (w/g) + ':' + (h/g); }
+      try { URL.revokeObjectURL(url); } catch(e){}
+      resolve({ duration:d, width:w || null, height:h || null, aspect, posterBlob: posterBlob || null });
     };
-    v.onloadedmetadata = done;
-    v.onerror = () => { URL.revokeObjectURL(url); reject(new Error('ملف الفيديو غير مدعوم')); };
-    setTimeout(() => { if(!v.videoWidth) { URL.revokeObjectURL(url); reject(new Error('تعذّر قراءة الفيديو')); } }, 8000);
+    const grab = () => {
+      try {
+        const w = v.videoWidth, h = v.videoHeight;
+        if(w && h){
+          const cv = document.createElement('canvas');
+          const scale = Math.min(1, 720 / Math.max(w, h));
+          cv.width = Math.round(w*scale); cv.height = Math.round(h*scale);
+          cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+          cv.toBlob(b => out(b), 'image/jpeg', 0.82);
+          return;
+        }
+      } catch(e){ console.warn('poster', e); }
+      out(null);
+    };
+    v.onloadeddata = () => {
+      const d = isFinite(v.duration) ? v.duration : 0;
+      const t = Math.min(Math.max(d*0.2, 0.1), 2);
+      let fired = false;
+      v.onseeked = () => { if(fired) return; fired = true; grab(); };
+      try { v.currentTime = t; } catch(e){ grab(); }
+      setTimeout(() => { if(!fired){ fired = true; grab(); } }, 2000);
+    };
+    v.onerror = () => { if(done) return; done = true; try { URL.revokeObjectURL(url); } catch(e){} reject(new Error('ملف الفيديو غير مدعوم في المتصفح')); };
+    v.src = url; try { v.load(); } catch(e){}
+    setTimeout(() => { if(!done) out(null); }, 12000);
   });
 }
 function gcd(a,b){ return b ? gcd(b, a%b) : a; }
