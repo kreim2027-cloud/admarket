@@ -383,6 +383,9 @@ route('upload', async () => {
     pwrap.hidden = false; ppct.hidden = false;
     try {
       await uploadWithProgress(vpath, file, token, (pct) => { pbar.style.width = pct + '%'; ppct.textContent = 'جارٍ رفع الفيديو... ' + pct + '%'; });
+      if(!vmeta.width){
+        try { ppct.textContent = 'جارٍ تجهيز المعاينة...'; const m = await probeUrl(fileUrl(vpath)); Object.assign(vmeta, m); } catch(e){ console.warn('probeUrl', e); }
+      }
       let poster_path = null;
       if(vmeta.posterBlob){
         const pp = `${uid}/${crypto.randomUUID()}.jpg`;
@@ -450,6 +453,46 @@ function probeVideo(file){
     v.onerror = () => { if(done) return; done = true; try { URL.revokeObjectURL(url); } catch(e){} reject(new Error('ملف الفيديو غير مدعوم في المتصفح')); };
     v.src = url; try { v.load(); } catch(e){}
     setTimeout(() => { if(!done) out(null); }, 12000);
+  });
+}
+function probeUrl(url){
+  return new Promise((resolve, reject) => {
+    const v = document.createElement('video');
+    v.muted = true; v.playsInline = true; v.preload = 'auto'; v.crossOrigin = 'anonymous';
+    let done = false;
+    const out = (posterBlob) => {
+      if(done) return; done = true;
+      const w = v.videoWidth || 0, h = v.videoHeight || 0;
+      const d = isFinite(v.duration) ? v.duration : null;
+      let aspect = null;
+      if(w && h){ const g = gcd(w, h) || 1; aspect = (w/g) + ':' + (h/g); }
+      resolve({ duration:d, width:w || null, height:h || null, aspect, posterBlob: posterBlob || null });
+    };
+    const grab = () => {
+      try {
+        const w = v.videoWidth, h = v.videoHeight;
+        if(w && h){
+          const cv = document.createElement('canvas');
+          const scale = Math.min(1, 720 / Math.max(w, h));
+          cv.width = Math.round(w*scale); cv.height = Math.round(h*scale);
+          cv.getContext('2d').drawImage(v, 0, 0, cv.width, cv.height);
+          cv.toBlob(b => out(b), 'image/jpeg', 0.82);
+          return;
+        }
+      } catch(e){ console.warn('poster url', e); }
+      out(null);
+    };
+    v.onloadeddata = () => {
+      const d = isFinite(v.duration) ? v.duration : 0;
+      const t = Math.min(Math.max(d*0.2, 0.1), 2);
+      let fired = false;
+      v.onseeked = () => { if(fired) return; fired = true; grab(); };
+      try { v.currentTime = t; } catch(e){ grab(); }
+      setTimeout(() => { if(!fired){ fired = true; grab(); } }, 2500);
+    };
+    v.onerror = () => { if(done) return; done = true; reject(new Error('تعذّر قراءة الفيديو المرفوع')); };
+    v.src = url; try { v.load(); } catch(e){}
+    setTimeout(() => { if(!done) out(null); }, 15000);
   });
 }
 function gcd(a,b){ return b ? gcd(b, a%b) : a; }
