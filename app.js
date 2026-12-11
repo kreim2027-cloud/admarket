@@ -273,7 +273,7 @@ route('', async () => {
 
   $('#app').innerHTML = topbar(meButton()) + `
     <section class="hero2">
-      <img src="img/hero.jpg" alt="" loading="eager">
+      <img src="img/hero-2.jpg" alt="" loading="eager">
       <span class="shade"></span>
       <span class="cap">
         <h1>عايز تعمل إعلان لإيه؟</h1>
