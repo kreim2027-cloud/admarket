@@ -93,7 +93,7 @@ async function router(){
 
 function topbar(right=''){
   return `<div class="topbar">
-    <a class="brand" href="#/"><span class="mark">AD</span><span class="txt">AD MARKET</span></a>
+    <a class="brand" href="#/">AD MARKET</a>
     <span class="spacer"></span>${right}
   </div>`;
 }
@@ -305,7 +305,6 @@ route('c/:slug', async ({slug}) => {
   $('#app').innerHTML = topbar(meButton()) + `
     <a class="back" href="#/">‹ السوق</a>
     <div class="cathead">
-      <span class="cathead-ic">${cat.icon}</span>
       <div><h1>${esc(cat.name)}</h1><p class="sub">${esc(cat.sub)} · ${nf.format(list.length)} عمل</p></div>
     </div>
     ${list.length ? `<div class="helper">
