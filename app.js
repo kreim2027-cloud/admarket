@@ -3,7 +3,17 @@ const SUPABASE_URL = 'https://eyfekaiihgxdhfbatelr.supabase.co';
 const SUPABASE_ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImV5ZmVrYWlpaGd4ZGhmYmF0ZWxyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5OTI3NjYsImV4cCI6MjExMjU2ODc2Nn0.ESDrFGVVXqSm0DB6_W689n1fF7fjmO6f7mUuGuSFhAs';
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON);
 const BUCKET = 'works';
-const CATS = ['عقارات','مطاعم','تجزئة','سيارات','تقنية','أزياء','صحة','تعليم','خدمات','أخرى'];
+const CATEGORIES = [
+  { slug:'products',  name:'إعلانات المنتجات',       icon:'🛍️', sub:'عطور، ملابس، مستحضرات تجميل، أغذية ومشروبات' },
+  { slug:'food',      name:'إعلانات المطاعم',        icon:'🍽️', sub:'كافيهات ومطاعم ومشروبات' },
+  { slug:'realestate',name:'العقارات',               icon:'🏠', sub:'مشاريع ووحدات سكنية' },
+  { slug:'cars',      name:'السيارات',               icon:'🚗', sub:'معارض وتوكيلات وقطع غيار' },
+  { slug:'fashion',   name:'الأزياء والملابس',       icon:'👕', sub:'براندات وملابس وإكسسوار' },
+  { slug:'apps',      name:'التطبيقات والتكنولوجيا', icon:'📱', sub:'تطبيقات وخدمات رقمية' }
+];
+const CAT_BY_SLUG = {}; CATEGORIES.forEach(c => CAT_BY_SLUG[c.slug] = c);
+const CAT_BY_NAME = {}; CATEGORIES.forEach(c => CAT_BY_NAME[c.name] = c);
+const CATS = CATEGORIES.map(c => c.name);
 const STATUS_AR = { pending:'بانتظار القبول', accepted:'مقبول', delivered:'تم التسليم', completed:'مكتمل', cancelled:'ملغي', open:'مفتوح', paid:'مدفوع', rejected:'مرفوض' };
 const ROLE_AR = { creator:'مبدع', client:'عميل' };
 
@@ -121,17 +131,37 @@ function renderTabs(){
   router();
 })();
 
-/* ---------- gallery ---------- */
-const gal = { q:'', cat:'الكل', items:[] };
+/* ---------- catalog v2: home, category, gallery ---------- */
+const TECHNIQUES = ['AI','تصوير حقيقي','3D','موشن جرافيك'];
+const STYLES = [
+  { key:'cinematic', label:'سينمائي فاخر', hint:'إضاءة درامية ومونتاج هادي',
+    match: w => ['تصوير حقيقي','3D'].includes(w.technique) || (Number(w.duration_sec)||0) >= 15 },
+  { key:'social', label:'سريع للسوشيال ميديا', hint:'إيقاع سريع ولقطات قصيرة',
+    match: w => (Number(w.duration_sec)||99) <= 15 },
+  { key:'real', label:'واقعي', hint:'تصوير حقيقي بلا مؤثرات',
+    match: w => w.technique === 'تصوير حقيقي' },
+  { key:'ai', label:'إبداعي بالذكاء الاصطناعي', hint:'مشاهد لا تُصوَّر بالكاميرا',
+    match: w => w.technique === 'AI' }
+];
+const feed = { tab:'featured', q:'', cat:'الكل', tech:'الكل', style:null };
 
-async function fetchWorks(){
-  let q = sb.from('works').select('id,title,category,price_egp,delivery_days,poster_path,video_path,duration_sec,views,created_at,creator_id,is_active').eq('is_active', true).order('created_at',{ascending:false}).limit(60);
-  if(gal.cat !== 'الكل') q = q.eq('category', gal.cat);
-  if(gal.q.trim()){ const t = gal.q.trim().replace(/[%,]/g,' '); q = q.or(`title.ilike.%${t}%,description.ilike.%${t}%`); }
+async function fetchWorks(opts = {}){
+  let q = sb.from('works')
+    .select('id,title,category,technique,price_egp,delivery_days,poster_path,video_path,duration_sec,views,created_at,creator_id,is_active')
+    .eq('is_active', true)
+    .order('created_at', { ascending:false })
+    .limit(opts.limit || 80);
+  if(opts.category) q = q.eq('category', opts.category);
+  if(opts.technique) q = q.eq('technique', opts.technique);
+  if(opts.search){
+    const t = opts.search.trim().replace(/[%,()]/g, ' ');
+    if(t) q = q.or(`title.ilike.%${t}%,description.ilike.%${t}%`);
+  }
   const { data, error } = await q;
   if(error) throw error;
   return data || [];
 }
+
 async function creatorsMap(ids){
   const uniq = [...new Set(ids.filter(Boolean))];
   if(!uniq.length) return {};
@@ -139,38 +169,172 @@ async function creatorsMap(ids){
   const m = {}; (data||[]).forEach(p => m[p.id] = p); return m;
 }
 
-function workCard(w, cm){
+const statsCache = {};
+async function statsMap(ids){
+  const uniq = [...new Set(ids.filter(Boolean))];
+  const out = {};
+  for(const id of uniq){
+    if(statsCache[id]){ out[id] = statsCache[id]; continue; }
+    try { const r = await sb.rpc('creator_stats', { p_creator: id }); out[id] = statsCache[id] = (r.data||[])[0] || null; }
+    catch(e){ out[id] = null; }
+  }
+  return out;
+}
+
+function sortWorks(list, tab, st){
+  const arr = list.slice();
+  if(tab === 'newest') return arr.sort((a,b) => new Date(b.created_at) - new Date(a.created_at));
+  if(tab === 'bestsellers') return arr.sort((a,b) => {
+    const sa = st[a.creator_id]?.sales_count || 0, sb2 = st[b.creator_id]?.sales_count || 0;
+    return sb2 - sa || (b.views||0) - (a.views||0);
+  });
+  return arr.sort((a,b) => (b.views||0) - (a.views||0) || new Date(b.created_at) - new Date(a.created_at));
+}
+
+function ratingBit(st){
+  if(!st || !st.avg_rating) return `<span class="wnew">جديد</span>`;
+  return `<span class="wstar">★ ${st.avg_rating}</span>`;
+}
+
+function workCard(w, cm, st = {}){
   const c = cm[w.creator_id] || {};
+  const s = st[w.creator_id];
   const poster = fileUrl(w.poster_path);
-  return `<a class="card" href="#/work/${w.id}">
-    <div class="thumb">${poster ? `<img src="${poster}" alt="${esc(w.title)}" loading="lazy">` : `<div class="ph">▶</div>`}
-      ${w.duration_sec ? `<span class="badge">${dur(w.duration_sec)}</span>` : ''}
+  return `<a class="wcard" href="#/work/${w.id}">
+    <div class="wthumb">
+      ${poster ? `<img src="${poster}" alt="${esc(w.title)}" loading="lazy">` : `<div class="ph">▶</div>`}
+      ${w.duration_sec ? `<span class="wbadge">${dur(w.duration_sec)}</span>` : ''}
+      ${w.technique ? `<span class="wtech">${esc(w.technique)}</span>` : ''}
     </div>
-    <div class="body">
-      <div class="t">${esc(w.title)}</div>
-      <div class="meta-xs">${esc(c.display_name || 'مبدع')} · ${nf.format(w.views||0)} مشاهدة</div>
-      <div class="row"><span class="price">${egp(w.price_egp)}</span><span class="meta-xs">${w.delivery_days} يوم</span></div>
+    <div class="wbody">
+      <div class="wtitle">${esc(w.title)}</div>
+      <div class="wcreator"><span class="wava">${c.avatar_url ? `<img src="${esc(c.avatar_url)}">` : esc(initials(c.display_name))}</span>${esc(c.display_name || 'مبدع')}</div>
+      <div class="wrow"><span class="wprice">${egp(w.price_egp)}</span>${ratingBit(s)}</div>
+      <div class="wstats">${nf.format(w.views||0)} مشاهدة · تسليم ${w.delivery_days} يوم</div>
     </div>
   </a>`;
 }
 
-route('', async () => {
-  const items = await fetchWorks();
-  gal.items = items;
-  const cm = await creatorsMap(items.map(w => w.creator_id));
-  $('#app').innerHTML = topbar(meButton()) + `
-    <div class="hero">
-      <h1>إعلانات فيديو <span>جاهزة</span> لعلامتك</h1>
-      <p class="sub">اختر عملاً، اطلب إعلاناً بنفس الأسلوب، واستلمه خلال أيام.</p>
-      <div class="searchbar"><span>⌕</span><input id="q" placeholder="ابحث عن عمل أو فئة..." value="${esc(gal.q)}"></div>
+function featuredCard(w, cm){
+  const c = cm[w.creator_id] || {};
+  const poster = fileUrl(w.poster_path);
+  return `<a class="fcard" href="#/work/${w.id}">
+    <div class="fthumb">${poster ? `<img src="${poster}" alt="${esc(w.title)}" loading="lazy">` : `<div class="ph">▶</div>`}
+      <span class="ftag">مميز</span></div>
+    <div class="fbody">
+      <div class="wtitle">${esc(w.title)}</div>
+      <div class="wrow"><span class="wprice">${egp(w.price_egp)}</span><span class="small muted">${esc(c.display_name||'')}</span></div>
     </div>
-    <div class="chips">${['الكل',...CATS].map(c => `<button class="chip ${gal.cat===c?'on':''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
-    <div class="grid" id="grid">${items.length ? items.map(w => workCard(w, cm)).join('') : '<div class="empty" style="grid-column:1/-1">لا توجد أعمال بعد. كن أول من يرفع إعلاناً.</div>'}</div>
-    <p class="center small muted" style="padding-bottom:20px">كل الأعمال من مبدعين حقيقيين على المنصة.</p>`;
+  </a>`;
+}
+
+function tabsBar(){
+  const t = (k, label) => `<button class="ftab ${feed.tab===k?'on':''}" data-tab="${k}">${label}</button>`;
+  return `<div class="ftabs">${t('featured','مميز')}${t('bestsellers','الأكثر مبيعاً')}${t('newest','الأحدث')}</div>`;
+}
+
+function bindFeedTabs(){
+  $$('[data-tab]').forEach(b => b.onclick = () => { feed.tab = b.dataset.tab; router(); });
+}
+
+function categoryTiles(works){
+  const top = {};
+  works.forEach(w => { if(!top[w.category]) top[w.category] = w; });
+  return `<div class="tiles2">${CATEGORIES.map(c => {
+    const w = top[c.name];
+    const poster = w ? fileUrl(w.poster_path) : null;
+    return `<a class="tile2" href="#/c/${c.slug}">
+      <div class="t2img">${poster ? `<img src="${poster}" alt="">` : `<span class="t2ph">${c.icon}</span>`}
+        <span class="t2shade"></span>
+        <span class="t2name">${esc(c.name)}</span>
+        <span class="t2count">${w ? '' : 'لا يوجد أعمال بعد'}</span>
+      </div>
+    </a>`;
+  }).join('')}</div>`;
+}
+
+/* ---------- home ---------- */
+route('', async () => {
+  const all = await fetchWorks({ limit:80 });
+  const cm = await creatorsMap(all.map(w => w.creator_id));
+  const st = await statsMap(all.map(w => w.creator_id));
+  const featured = sortWorks(all.filter(w => (w.views||0) > 0), 'featured', st).slice(0, 6);
+  const latest = sortWorks(all, 'newest', st);
+
+  $('#app').innerHTML = topbar(meButton()) + `
+    <section class="askhead">
+      <h1>عايز تعمل إعلان لإيه؟</h1>
+      <p class="sub">اختار مجال إعلانك وشاهد نماذج أعمال حقيقية.</p>
+    </section>
+    ${categoryTiles(all)}
+    ${featured.length ? `<section class="feat">
+      <div class="section-title"><h2>أعمال مميزة</h2><a class="link-gold" href="#/gallery">المعرض ›</a></div>
+      <div class="frow">${featured.map(w => featuredCard(w, cm)).join('')}</div>
+    </section>` : ''}
+    <section class="latest">
+      <div class="section-title"><h2>أحدث الأعمال</h2><a class="link-gold" href="#/gallery">الكل ›</a></div>
+      <div class="wgrid">${latest.length ? latest.map(w => workCard(w, cm, st)).join('') : '<div class="empty" style="grid-column:1/-1">لا توجد أعمال بعد.</div>'}</div>
+    </section>
+    <p class="center small muted" style="padding:6px 0 20px">الدفع يتم خارج المنصة عبر فودافون كاش أو إنستاباي مباشرة إلى المبدع.</p>`;
+});
+
+/* ---------- category page ---------- */
+route('c/:slug', async ({slug}) => {
+  const cat = CAT_BY_SLUG[slug];
+  if(!cat){ $('#app').innerHTML = topbar(meButton()) + '<div class="empty">القسم غير موجود</div>'; return; }
+  const list = await fetchWorks({ category: cat.name, limit:80 });
+  const cm = await creatorsMap(list.map(w => w.creator_id));
+  const st = await statsMap(list.map(w => w.creator_id));
+  const style = STYLES.find(s => s.key === feed.style);
+  const shown = style ? list.filter(style.match) : list;
+
+  $('#app').innerHTML = topbar(meButton()) + `
+    <a class="back" href="#/">‹ السوق</a>
+    <div class="cathead">
+      <span class="cathead-ic">${cat.icon}</span>
+      <div><h1>${esc(cat.name)}</h1><p class="sub">${esc(cat.sub)} · ${nf.format(list.length)} عمل</p></div>
+    </div>
+    ${list.length ? `<div class="helper">
+      <div class="helper-q">مش عارف تختار؟ <b>ساعدني أختار</b></div>
+      <p class="small muted" style="margin:2px 0 8px">عايز إعلانك يكون شكله إزاي؟</p>
+      <div class="styles">${STYLES.map(s => `<button class="style ${feed.style===s.key?'on':''}" data-style="${s.key}">
+        <b>${esc(s.label)}</b><span>${esc(s.hint)}</span></button>`).join('')}</div>
+      ${style ? `<div class="small" style="margin-top:8px">بنعرض أعمال بأسلوب <b class="gold">${esc(style.label)}</b> · <a class="link-gold" href="#" id="clear-style">إظهار كل القسم</a></div>` : ''}
+    </div>` : ''}
+    ${shown.length
+      ? `<div class="wgrid">${sortWorks(shown, 'featured', st).map(w => workCard(w, cm, st)).join('')}</div>`
+      : `<div class="empty-state">
+           <div class="es-ic">${cat.icon}</div>
+           <h3>${list.length ? 'مفيش أعمال بالأسلوب ده في القسم' : `لا يوجد أعمال في ${esc(cat.name)} بعد`}</h3>
+           <p class="sub">${list.length ? 'جرّب أسلوباً آخر أو شاهد كل أعمال القسم.' : 'أول مبدع ينشر هنا سيكون ظاهراً في هذه الصفحة.'}</p>
+           <div class="actions">${list.length ? `<a class="btn btn-gold" href="#" id="clear-style2">كل أعمال القسم</a>` : `<a class="btn btn-gold" href="#/gallery">تصفّح كل الأعمال</a>`}</div>
+         </div>`}`;
+
+  $$('[data-style]').forEach(b => b.onclick = () => { feed.style = (feed.style === b.dataset.style ? null : b.dataset.style); router(); });
+  const clr = $('#clear-style'); if(clr) clr.onclick = (e) => { e.preventDefault(); feed.style = null; router(); };
+  const clr2 = $('#clear-style2'); if(clr2) clr2.onclick = (e) => { e.preventDefault(); feed.style = null; router(); };
+});
+
+/* ---------- gallery ---------- */
+route('gallery', async () => {
+  const list = await fetchWorks({ category: feed.cat === 'الكل' ? null : feed.cat, technique: feed.tech === 'الكل' ? null : feed.tech, search: feed.q, limit:80 });
+  const cm = await creatorsMap(list.map(w => w.creator_id));
+  const st = await statsMap(list.map(w => w.creator_id));
+  $('#app').innerHTML = topbar(meButton()) + `
+    <a class="back" href="#/">‹ السوق</a>
+    <h1 style="margin-bottom:10px">معرض الفيديوهات</h1>
+    <div class="searchbar"><span>⌕</span><input id="q" placeholder="ابحث عن عمل..." value="${esc(feed.q)}"></div>
+    <div class="chips">${['الكل', ...CATEGORIES.map(c => c.name)].map(c => `<button class="chip ${feed.cat===c?'on':''}" data-cat="${esc(c)}">${esc(c)}</button>`).join('')}</div>
+    <div class="chips" style="padding-top:2px"><span class="chip-label">طريقة التنفيذ</span>
+      ${['الكل', ...TECHNIQUES].map(t => `<button class="chip sm ${feed.tech===t?'on':''}" data-tech="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+    ${tabsBar()}
+    <div class="wgrid">${list.length ? sortWorks(list, feed.tab, st).map(w => workCard(w, cm, st)).join('') : '<div class="empty" style="grid-column:1/-1">لا نتائج. جرّب كلمة أو فلتراً آخر.</div>'}</div>`;
   const q = $('#q');
   let tm;
-  q.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { gal.q = q.value; router(); }, 320); };
-  $$('.chip').forEach(b => b.onclick = () => { gal.cat = b.dataset.cat; router(); });
+  q.oninput = () => { clearTimeout(tm); tm = setTimeout(() => { feed.q = q.value; router(); }, 320); };
+  $$('[data-cat]').forEach(b => b.onclick = () => { feed.cat = b.dataset.cat; router(); });
+  $$('[data-tech]').forEach(b => b.onclick = () => { feed.tech = b.dataset.tech; router(); });
+  bindFeedTabs();
 });
 
 /* ---------- work page ---------- */
@@ -197,7 +361,7 @@ route('work/:id', async ({id}) => {
       </div>
       <button class="iconbtn ${isSaved?'gold':''}" id="save">${isSaved?'★':'☆'}</button>
     </div>
-    <div class="tagline"><span class="tag">${esc(w.category)}</span>${(w.tags||[]).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>
+    <div class="tagline"><span class="tag">${esc(w.category)}</span>${w.technique ? `<span class="tag tech">${esc(w.technique)}</span>` : ''}${(w.tags||[]).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>
 
     <div class="panel">
       <div class="creator-strip">
@@ -221,7 +385,7 @@ route('work/:id', async ({id}) => {
     </div>
 
     <div class="actions">
-      <button class="btn btn-gold" id="order" ${isMine?'disabled':''}>${isMine ? 'هذا عملك' : 'أريد إعلاناً بهذا الأسلوب'}</button>
+      <button class="btn btn-gold" id="order" ${isMine?'disabled':''}>${isMine ? 'هذا عملك' : 'اطلب إعلاناً مشابهاً'}</button>
     </div>
     <p class="hint center">الدفع يتم خارج المنصة عبر فودافون كاش أو إنستاباي مباشرة إلى المبدع.</p>
   `;
@@ -249,40 +413,7 @@ route('work/:id', async ({id}) => {
   $('#order').onclick = () => openOrderSheet(w, c);
 });
 
-function openOrderSheet(w, c){
-  if(!state.session){ toast('سجّل الدخول لطلب إعلان'); go('#/auth'); return; }
-  if(state.profile && state.profile.id === w.creator_id){ toast('لا يمكنك طلب إعلان من نفسك'); return; }
-  sheet(`
-    <h2>طلب إعلان بهذا الأسلوب</h2>
-    <p class="sub" style="margin-bottom:14px">${esc(w.title)} — ${esc(c.display_name||'')} · ${egp(w.price_egp)}</p>
-    <div class="field"><label>اسم البراند / النشاط</label><input class="input" id="o-brand" placeholder="مثال: مقهى النخيل"></div>
-    <div class="field"><label>وصف الطلب</label><textarea class="textarea" id="o-brief" placeholder="اكتب فكرتك، الجمهور، والمنتج..."></textarea></div>
-    <div class="row2">
-      <div class="field"><label>الميزانية (ج.م)</label><input class="input" id="o-budget" type="number" min="0" value="${Math.round(w.price_egp)}"></div>
-      <div class="field"><label>آخر موعد</label><input class="input" id="o-deadline" type="date"></div>
-    </div>
-    <div class="notice">الدفع يتم خارج المنصة: تحوّل المبلغ للمبدع عبر <b>فودافون كاش</b> أو <b>إنستاباي</b>. المنصة لا تحتفظ بأي مبلغ، وتحتفظ بسجل الطلب وعمولة 10% في لوحة الإدارة فقط.</div>
-    <div class="actions"><button class="btn btn-gold" id="o-send">إرسال الطلب</button></div>
-    <div class="err" id="o-err"></div>
-  `);
-  $('#o-send').onclick = async () => {
-    const brand = $('#o-brand').value.trim(), brief = $('#o-brief').value.trim();
-    const budget = Number($('#o-budget').value), deadline = $('#o-deadline').value || null;
-    const err = $('#o-err');
-    if(!brand){ err.textContent = 'اكتب اسم البراند'; return; }
-    if(!brief || brief.length < 10){ err.textContent = 'اكتب وصفاً أوضح (10 أحرف على الأقل)'; return; }
-    if(!(budget > 0)){ err.textContent = 'اكتب ميزانية صحيحة'; return; }
-    err.textContent = '';
-    const btn = $('#o-send'); btn.disabled = true; btn.textContent = 'جارٍ الإرسال...';
-    const { data, error } = await sb.from('orders').insert({ work_id:w.id, client_id:state.session.user.id, brand, brief, budget_egp:budget, deadline }).select().single();
-    if(error){ btn.disabled = false; btn.textContent = 'إرسال الطلب'; err.textContent = error.message; return; }
-    closeSheet();
-    sheet(`<h2>تم إرسال الطلب</h2>
-      <p class="sub">رقم الطلب <b>${esc(data.id.slice(0,8))}</b> — المبدع ${esc(c.display_name||'')} سيراجعه ويقبله.</p>
-      <div class="notice">لا يوجد دفع داخل المنصة. اتفق مع المبدع على التحويل عبر فودافون كاش أو إنستاباي، ثم يؤكد التسليم من الطلبات.</div>
-      <div class="actions"><a class="btn btn-gold" href="#/orders">متابعة الطلبات</a></div>`);
-  };
-}
+/* order sheet lives in the requests section */
 
 /* ---------- creator storefront ---------- */
 route('creator/:id', async ({id}) => {
@@ -304,6 +435,8 @@ route('creator/:id', async ({id}) => {
         <div><div class="n">${nf.format(st.sales_count)}</div><div class="l">مبيعة</div></div>
         <div><div class="n">${st.avg_rating ? st.avg_rating : '—'}</div><div class="l">تقييم</div></div>
       </div>
+      ${(works||[]).length ? `<div class="offer-line">يبدأ من <b>${egp(Math.min(...works.map(w=>Number(w.price_egp))))}</b> · التسليم من <b>${Math.min(...works.map(w=>w.delivery_days))}</b> يوم</div>
+      <div class="pill-list" style="justify-content:center">${[...new Set(works.map(w=>w.category))].map(c=>`<span class="tag">${esc(c)}</span>`).join('')}</div>` : ''}
     </div>
     <div class="section-title"><h2>أعمال المبدع</h2><span class="small muted">${(works||[]).length} عمل</span></div>
     <div class="grid">${(works||[]).length ? works.map(w => workCard(w, cm)).join('') : '<div class="empty" style="grid-column:1/-1">لا أعمال بعد</div>'}</div>
@@ -339,6 +472,7 @@ route('upload', async () => {
       </div>
       <div class="row2">
         <div class="field"><label>مدة التسليم (أيام)</label><input class="input" id="f-days" type="number" min="1" max="120" value="3"></div>
+        <div class="field"><label>طريقة التنفيذ</label><select class="select" id="f-tech">${TECHNIQUES.map(t=>`<option>${esc(t)}</option>`).join('')}</select></div>
         <div class="field"><label>الترخيص</label><input class="input" id="f-license" value="ترخيص تجاري كامل"></div>
       </div>
       <div class="field"><label>وسوم (بفاصلة)</label><input class="input" id="f-tags" placeholder="عطور, فخامة, سينمائي"></div>
@@ -397,6 +531,7 @@ route('upload', async () => {
         creator_id: uid, title, description: $('#f-desc').value.trim(), category: $('#f-cat').value,
         price_egp: price, delivery_days: days, video_path: vpath, poster_path,
         duration_sec: vmeta.duration, width: vmeta.width, height: vmeta.height, aspect_ratio: vmeta.aspect,
+        technique: $('#f-tech').value,
         license: $('#f-license').value.trim() || 'ترخيص تجاري كامل',
         tags: $('#f-tags').value.split(',').map(s=>s.trim()).filter(Boolean)
       }).select().single();
@@ -754,32 +889,108 @@ route('admin', async () => {
   });
 });
 
-/* ---------- custom ad requests ---------- */
+/* ---------- request an ad like this one (open request → offers) ---------- */
+function openOrderSheet(w, c){
+  if(!state.session){ toast('سجّل الدخول لطلب إعلان'); go('#/auth'); return; }
+  const isMine = state.profile && state.profile.id === w.creator_id;
+  sheet(`
+    <h2>اطلب إعلاناً مشابهاً</h2>
+    <p class="sub" style="margin-bottom:12px">مرجعك: <b>${esc(w.title)}</b> — ${egp(w.price_egp)} · تسليم ${w.delivery_days} يوم</p>
+    <div class="field"><label>اسم البراند / النشاط</label><input class="input" id="o-brand" placeholder="مثال: مقهى النخيل"></div>
+    <div class="field"><label>احتياجك بالتفصيل</label><textarea class="textarea" id="o-brief" placeholder="المنتج، الجمهور، والمدة المطلوبة..."></textarea></div>
+    <div class="row2">
+      <div class="field"><label>ميزانيتك (ج.م)</label><input class="input" id="o-budget" type="number" min="0" value="${Math.round(w.price_egp)}"></div>
+      <div class="field"><label>آخر موعد</label><input class="input" id="o-deadline" type="date"></div>
+    </div>
+    <div class="field"><label>صور المنتج أو فيديو مرجعي (اختياري، حتى 3)</label>
+      <input class="input" type="file" id="o-files" accept="image/*,video/mp4,video/quicktime" multiple>
+      <div class="hint" id="o-files-hint">تُرفع إلى مخزن المنصة وتظهر مع طلبك للمبدعين.</div>
+    </div>
+    <div class="notice">طلبك يُنشر للمبدعين، ويقدّم كل واحد منهم عرضه بالسعر والمدة. تختار العرض المناسب، وبعدها فقط يتكوّن الطلب. الدفع خارج المنصة عبر فودافون كاش أو إنستاباي، والمنصة تسجّل الطلب وعمولة 10%.</div>
+    <div class="actions"><button class="btn btn-gold" id="o-send">انشر الطلب للمبدعين</button></div>
+    <div class="err" id="o-err"></div>
+    ${isMine ? `<p class="hint">هذا عملك أنت — يمكنك متابعة الطلب من صفحة الطلبات المخصصة.</p>` : ''}
+  `);
+  const files = $('#o-files');
+  files.onchange = () => { $('#o-files-hint').textContent = files.files.length ? `${files.files.length} ملف جاهز للرفع` : 'لم يُختر ملف'; };
+  $('#o-send').onclick = async () => {
+    const brand = $('#o-brand').value.trim(), brief = $('#o-brief').value.trim();
+    const budget = Number($('#o-budget').value), deadline = $('#o-deadline').value || null;
+    const err = $('#o-err');
+    if(!brand) return err.textContent = 'اكتب اسم البراند';
+    if(brief.length < 10) return err.textContent = 'اشرح احتياجك بشكل أوضح (10 أحرف على الأقل)';
+    if(!(budget > 0)) return err.textContent = 'اكتب ميزانية صحيحة';
+    err.textContent = '';
+    const btn = $('#o-send'); btn.disabled = true; btn.textContent = 'جارٍ النشر...';
+    try {
+      const attachments = [];
+      const list = Array.from(files.files || []).slice(0, 3);
+      for(let i = 0; i < list.length; i++){
+        const f = list[i];
+        if(f.size > 40 * 1024 * 1024) throw new Error('الملف ' + f.name + ' أكبر من 40 ميجا');
+        const ext = (f.name.split('.').pop() || 'bin').toLowerCase();
+        const path = `${state.session.user.id}/req-${crypto.randomUUID()}.${ext}`;
+        const up = await sb.storage.from(BUCKET).upload(path, f, { contentType: f.type || 'application/octet-stream' });
+        if(up.error) throw up.error;
+        attachments.push(fileUrl(path));
+      }
+      const { data, error } = await sb.from('ad_requests').insert({
+        client_id: state.session.user.id,
+        title: brand + ' — إعلان مشابه لـ ' + w.title,
+        brief, category: w.category, budget_egp: budget, deadline,
+        reference_work_id: w.id, attachments
+      }).select().single();
+      if(error) throw error;
+      closeSheet();
+      sheet(`<h2>طلبك اتنشر للمبدعين</h2>
+        <p class="sub">المبدعون هيشوفوا طلبك ويبعتوا عروضهم بالسعر والمدة. تختار العرض اللي يناسبك ويتحول لطلب.</p>
+        <div class="notice">مفيش دفع داخل المنصة. التحويل بيتم بينك وبين المبدع عبر فودافون كاش أو إنستاباي بعد ما تختار عرضه.</div>
+        <div class="actions"><a class="btn btn-gold" href="#/request/${data.id}">متابعة العروض</a></div>`);
+    } catch(e){
+      console.error(e);
+      btn.disabled = false; btn.textContent = 'انشر الطلب للمبدعين';
+      err.textContent = 'فشل نشر الطلب: ' + (e.message || 'خطأ غير معروف');
+    }
+  };
+}
+
+/* ---------- custom requests list ---------- */
 route('requests', async () => {
-  const { data: reqs } = await sb.from('ad_requests').select('*').order('created_at',{ascending:false}).limit(50);
-  const pm = await mapByIds('profiles', (reqs||[]).map(r=>r.client_id), 'id,display_name');
+  const { data: reqs, error } = await sb.from('ad_requests').select('*').order('created_at', { ascending:false }).limit(60);
+  if(error) throw error;
+  const pm = await mapByIds('profiles', (reqs||[]).map(r => r.client_id), 'id,display_name');
+  const works = await mapByIds('works', (reqs||[]).map(r => r.reference_work_id), 'id,title,poster_path');
+  let counts = {};
+  if((reqs||[]).length){
+    const { data: rs } = await sb.from('ad_request_responses').select('request_id');
+    (rs||[]).forEach(r => { counts[r.request_id] = (counts[r.request_id]||0) + 1; });
+  }
   $('#app').innerHTML = topbar(meButton()) + `
     <h1 style="margin-bottom:4px">طلبات إعلانات مخصّصة</h1>
-    <p class="sub" style="margin-bottom:12px">عميل ينشر بريفه، والمبدعون يقدّمون عروضهم.</p>
-    <div class="actions"><button class="btn btn-gold" id="req-new">انشر طلباً جديداً</button></div>
-    ${(reqs||[]).map(r=>`<a class="row-item" href="#/request/${r.id}" style="display:block">
-      <div class="top"><div style="flex:1">
-        <div style="font-weight:800;font-size:14px">${esc(r.title)}</div>
-        <div class="small muted">${esc(pm[r.client_id]?.display_name||'عميل')} · ${esc(r.category)} · ${dstr(r.created_at)}</div>
-      </div><span class="status ${r.status}">${STATUS_AR[r.status]||r.status}</span></div>
-      <div class="small" style="margin-top:8px;color:#ded8c9;line-height:1.7">${esc(r.brief).slice(0,120)}</div>
-      <div class="row" style="display:flex;justify-content:space-between;margin-top:8px">
-        <span class="price">${egp(r.budget_egp)}</span>
-        <span class="small muted">${r.deadline ? 'آخر موعد: '+dstr(r.deadline) : ''}</span>
-      </div></a>`).join('') || '<div class="empty">لا طلبات مخصّصة بعد.</div>'}`;
+    <p class="sub" style="margin-bottom:12px">عميل ينشر احتياجه، والمبدعون يقدّمون عروضهم.</p>
+    <div class="actions"><button class="btn btn-gold" id="req-new">اطلب إعلاناً مخصّصاً</button></div>
+    ${(reqs||[]).map(r => {
+      const w = works[r.reference_work_id];
+      return `<a class="row-item" href="#/request/${r.id}" style="display:block">
+        <div class="top"><div style="flex:1">
+          <div style="font-weight:800;font-size:13.5px">${esc(r.title)}</div>
+          <div class="small muted">${esc(pm[r.client_id]?.display_name||'عميل')} · ${esc(r.category||'')} · ${dstr(r.created_at)}</div>
+        </div><span class="status ${r.status}">${STATUS_AR[r.status]||r.status}</span></div>
+        ${w && w.poster_path ? `<div class="reqref"><img src="${fileUrl(w.poster_path)}"><span>مرجع: ${esc(w.title)}</span></div>` : ''}
+        <div class="small" style="margin-top:8px;color:#ded8c9;line-height:1.7">${esc(r.brief).slice(0,120)}</div>
+        <div class="row" style="display:flex;justify-content:space-between;margin-top:8px">
+          <span class="price">${egp(r.budget_egp)}</span>
+          <span class="small muted">${counts[r.id]||0} عرض</span>
+        </div></a>`;
+    }).join('') || '<div class="empty">لا طلبات مخصّصة بعد.</div>'}`;
 
   $('#req-new').onclick = () => {
     if(!state.session){ toast('سجّل الدخول أولاً'); go('#/auth'); return; }
     sheet(`<h2>طلب إعلان مخصّص</h2>
       <div class="field"><label>عنوان الطلب</label><input class="input" id="r-title" placeholder="مثال: إعلان افتتاح فرع جديد"></div>
-      <div class="field"><label>البريف</label><textarea class="textarea" id="r-brief" placeholder="اكتب تفاصيل المشروع والجمهور والمدة المطلوبة"></textarea></div>
+      <div class="field"><label>احتياجك</label><textarea class="textarea" id="r-brief" placeholder="اكتب تفاصيل المشروع والجمهور والمدة المطلوبة"></textarea></div>
       <div class="row2">
-        <div class="field"><label>الفئة</label><select class="select" id="r-cat">${CATS.map(c=>`<option>${esc(c)}</option>`).join('')}</select></div>
+        <div class="field"><label>الفئة</label><select class="select" id="r-cat">${CATEGORIES.map(c=>`<option>${esc(c.name)}</option>`).join('')}</select></div>
         <div class="field"><label>الميزانية (ج.م)</label><input class="input" id="r-budget" type="number" min="0"></div>
       </div>
       <div class="field"><label>آخر موعد</label><input class="input" id="r-deadline" type="date"></div>
@@ -796,33 +1007,46 @@ route('requests', async () => {
   };
 });
 
+/* ---------- request detail: offers + pick one ---------- */
 route('request/:id', async ({id}) => {
   const { data: r } = await sb.from('ad_requests').select('*').eq('id', id).maybeSingle();
   if(!r){ $('#app').innerHTML = topbar(meButton()) + '<div class="empty">الطلب غير موجود</div>'; return; }
-  const { data: resp } = await sb.from('ad_request_responses').select('*').eq('request_id', id).order('created_at',{ascending:false});
-  const pm = await mapByIds('profiles', [r.client_id, ...(resp||[]).map(x=>x.creator_id)], 'id,display_name');
+  const { data: resp } = await sb.from('ad_request_responses').select('*').eq('request_id', id).order('created_at', { ascending:false });
+  const refWork = r.reference_work_id ? (await sb.from('works').select('id,title,poster_path,price_egp,delivery_days').eq('id', r.reference_work_id).maybeSingle()).data : null;
+  const pm = await mapByIds('profiles', [r.client_id, ...(resp||[]).map(x => x.creator_id)], 'id,display_name,avatar_url');
   const isOwner = state.profile && state.profile.id === r.client_id;
   const isCreator = state.profile && state.profile.role === 'creator';
   const mine = (resp||[]).find(x => state.profile && x.creator_id === state.profile.id);
 
   $('#app').innerHTML = topbar(meButton()) + `
+    <a class="back" href="#/requests">‹ الطلبات المخصّصة</a>
     <h1 style="margin-bottom:6px">${esc(r.title)}</h1>
-    <p class="small muted">${esc(pm[r.client_id]?.display_name||'عميل')} · ${esc(r.category)} · ${dstr(r.created_at)} · <span class="status ${r.status}">${STATUS_AR[r.status]||r.status}</span></p>
+    <p class="small muted">${esc(pm[r.client_id]?.display_name||'عميل')} · ${esc(r.category||'')} · ${dstr(r.created_at)} · <span class="status ${r.status}">${STATUS_AR[r.status]||r.status}</span></p>
+    ${refWork ? `<a class="refcard" href="#/work/${refWork.id}">
+        ${refWork.poster_path ? `<img src="${fileUrl(refWork.poster_path)}">` : ''}
+        <div><div class="small muted">العمل المرجعي</div><div style="font-weight:800;font-size:13px">${esc(refWork.title)}</div>
+        <div class="small gold">${egp(refWork.price_egp)} · تسليم ${refWork.delivery_days} يوم</div></div></a>` : ''}
     <div class="panel" style="margin-top:12px">
       <div class="small" style="line-height:1.9;color:#ded8c9">${esc(r.brief)}</div>
       <div class="kv"><div><div class="k">الميزانية</div><div class="v gold">${egp(r.budget_egp)}</div></div>
       <div><div class="k">آخر موعد</div><div class="v">${r.deadline?dstr(r.deadline):'—'}</div></div></div>
+      ${(r.attachments||[]).length ? `<div class="pill-list">${r.attachments.map(u => `<a class="att" href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt=""></a>`).join('')}</div>` : ''}
     </div>
-    ${isCreator && !mine ? `<div class="panel"><h2 style="font-size:15px;margin-bottom:10px">قدّم عرضك</h2>
+    ${isCreator && !mine && r.status === 'open' ? `<div class="panel"><h2 style="font-size:15px;margin-bottom:10px">قدّم عرضك</h2>
       <div class="field"><label>رسالتك</label><textarea class="textarea" id="x-msg" placeholder="اشرح أسلوبك وما ستقدمه"></textarea></div>
       <div class="field"><label>سعرك (ج.م)</label><input class="input" id="x-price" type="number" min="0"></div>
       <div class="actions"><button class="btn btn-gold" id="x-send">إرسال العرض</button></div>
       <div class="err" id="x-err"></div></div>` : ''}
     <div class="section-title"><h2>العروض</h2><span class="small muted">${(resp||[]).length}</span></div>
-    ${(resp||[]).map(x=>`<div class="row-item">
-      <div class="top"><div style="flex:1"><div style="font-weight:800;font-size:13.5px">${esc(pm[x.creator_id]?.display_name||'مبدع')}</div>
-      <div class="small muted">${dstr(x.created_at)}</div></div><span class="price">${egp(x.price_egp)}</span></div>
+    ${(resp||[]).map(x => `<div class="row-item">
+      <div class="top"><div style="flex:1;display:flex;gap:8px;align-items:center">
+        <span class="wava" style="width:26px;height:26px;font-size:11px">${pm[x.creator_id]?.avatar_url ? `<img src="${esc(pm[x.creator_id].avatar_url)}">` : esc(initials(pm[x.creator_id]?.display_name))}</span>
+        <div><a href="#/creator/${x.creator_id}" style="font-weight:800;font-size:13.5px">${esc(pm[x.creator_id]?.display_name||'مبدع')}</a>
+        <div class="small muted">${dstr(x.created_at)}</div></div></div>
+        <span class="price">${egp(x.price_egp)}</span></div>
       <div class="small" style="margin-top:8px;line-height:1.7;color:#ded8c9">${esc(x.message)}</div>
+      ${isOwner && r.status === 'open' && x.status === 'pending' ? `<div class="actions" style="margin:10px 0 0"><button class="btn btn-sm btn-gold" data-accept="${x.id}" data-creator="${x.creator_id}" data-price="${x.price_egp}">اختر هذا العرض</button></div>` : ''}
+      ${x.status !== 'pending' ? `<div class="small" style="margin-top:6px"><span class="status ${x.status==='accepted'?'completed':'cancelled'}">${x.status==='accepted'?'مقبول':'مرفوض'}</span></div>` : ''}
     </div>`).join('') || '<div class="empty">لا عروض بعد.</div>'}`;
 
   if($('#x-send')) $('#x-send').onclick = async () => {
@@ -832,6 +1056,30 @@ route('request/:id', async ({id}) => {
     if(error) return $('#x-err').textContent = error.message;
     toast('تم إرسال العرض'); router();
   };
+
+  $$('[data-accept]').forEach(b => b.onclick = async () => {
+    b.disabled = true; b.textContent = 'جارٍ التحويل لطلب...';
+    try {
+      const creatorId = b.dataset.creator, price = Number(b.dataset.price);
+      let workId = r.reference_work_id;
+      if(!workId){
+        const { data: cw } = await sb.from('works').select('id').eq('creator_id', creatorId).eq('is_active', true).order('created_at', { ascending:false }).limit(1);
+        workId = cw && cw[0] ? cw[0].id : null;
+      }
+      if(!workId) throw new Error('هذا المبدع لا يملك عملاً منشوراً بعد، اختر عرضاً آخر أو اطلب منه النشر أولاً');
+      const { data: order, error } = await sb.from('orders').insert({
+        work_id: workId, client_id: state.session.user.id, brand: r.title,
+        brief: r.brief, budget_egp: price, deadline: r.deadline
+      }).select().single();
+      if(error) throw error;
+      await sb.from('ad_request_responses').update({ status:'accepted' }).eq('id', b.dataset.accept);
+      const others = (resp||[]).filter(x => x.id !== b.dataset.accept && x.status === 'pending').map(x => x.id);
+      for(const oid of others) await sb.from('ad_request_responses').update({ status:'declined' }).eq('id', oid);
+      await sb.from('ad_requests').update({ status:'closed' }).eq('id', id);
+      toast('تم اختيار العرض وتحويله إلى طلب');
+      go('#/orders');
+    } catch(e){ console.error(e); b.disabled = false; b.textContent = 'اختر هذا العرض'; toast(e.message || 'تعذّر إنشاء الطلب'); }
+  });
 });
 
 /* ---------- auth ---------- */
