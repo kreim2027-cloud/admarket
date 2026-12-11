@@ -32,7 +32,8 @@ const dur = (s) => { s = Math.round(Number(s)||0); if(!s) return '—'; const m 
 const dstr = (d) => d ? new Date(d).toLocaleDateString('ar-EG-u-nu-latn', {year:'numeric',month:'short',day:'numeric'}) : '—';
 const fileUrl = (p) => p ? `${SUPABASE_URL}/storage/v1/object/public/${BUCKET}/${p}` : null;
 const stars = (n) => { const v = Math.round(Number(n)||0); return '<span class="stars">' + '★'.repeat(v) + '<span class="off">' + '★'.repeat(5-v) + '</span></span>'; };
-const initials = (n) => (String(n||'؟').trim()[0] || '؟');
+const ICON_USER = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="3.6"/><path d="M4.5 20c1.4-3.6 4.2-5.4 7.5-5.4s6.1 1.8 7.5 5.4"/></svg>';
+const initials = (n) => (String(n||'').trim()[0] || ICON_USER);
 const go = (h) => { location.hash = h; };
 function toast(msg){ const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(t._t); t._t = setTimeout(()=>{ t.hidden = true; }, 3200); }
 function fail(e){ console.error(e); toast(e && e.message ? e.message : 'حدث خطأ'); }
@@ -98,8 +99,12 @@ function topbar(right=''){
   </div>`;
 }
 function meButton(){
-  if(state.session) return `<a class="iconbtn" href="#/me" title="حسابي">${esc(initials(state.profile?.display_name))}</a>`;
-  return `<a class="iconbtn gold" href="#/auth" title="دخول">دخول</a>`;
+  if(state.session){
+    const ini = initials(state.profile?.display_name);
+    const inner = ini === ICON_USER ? ICON_USER : esc(ini);
+    return `<a class="avatar-btn" href="#/me" title="حسابي" aria-label="حسابي">${inner}</a>`;
+  }
+  return `<a class="login-btn" href="#/auth" title="دخول" aria-label="دخول">${ICON_USER}<span>دخول</span></a>`;
 }
 function renderTabs(){
   const bar = $('#tabbar');
