@@ -212,7 +212,7 @@ route('work/:id', async ({id}) => {
       <div class="kv">
         <div><div class="k">السعر</div><div class="v gold">${egp(w.price_egp)}</div></div>
         <div><div class="k">مدة التسليم</div><div class="v">${w.delivery_days} يوم</div></div>
-        <div><div class="k">الأبعاد</div><div class="v">${w.width && w.height ? w.width+'×'+w.height : '—'}</div></div>
+        <div><div class="k">الأبعاد</div><div class="v" dir="ltr" style="text-align:right">${w.width && w.height ? w.width+'×'+w.height : '—'}</div></div>
         <div><div class="k">المدة</div><div class="v">${dur(w.duration_sec)}</div></div>
         <div><div class="k">نسبة العرض</div><div class="v">${esc(w.aspect_ratio || '—')}</div></div>
         <div><div class="k">الترخيص</div><div class="v">${esc(w.license || '—')}</div></div>
