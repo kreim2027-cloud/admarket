@@ -379,7 +379,7 @@ route('work/:id', async ({id}) => {
       </div>
       <button class="iconbtn ${isSaved?'gold':''}" id="save">${isSaved?'★':'☆'}</button>
     </div>
-    <div class="tagline"><span class="tag">${esc(w.category)}</span>${w.technique ? `<span class="tag tech">${esc(w.technique)}</span>` : ''}${(w.tags||[]).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>
+    <div class="tagline tags-wrap"><span class="tag">${esc(w.category)}</span>${w.technique ? `<span class="tag tech">${esc(w.technique)}</span>` : ''}${(w.tags||[]).map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>
 
     <div class="panel">
       <div class="creator-strip">
@@ -388,7 +388,7 @@ route('work/:id', async ({id}) => {
           <div style="font-weight:800;font-size:14px">${esc(c.display_name || 'مبدع')}</div>
           <div class="rating-line small muted">${stats && stats.avg_rating ? stars(stats.avg_rating) + ' ' + stats.avg_rating + ' (' + stats.ratings_count + ')' : 'لا تقييمات بعد'}</div>
         </div>
-        <a class="btn btn-sm btn-ghost" href="#/creator/${w.creator_id}">المتجر ›</a>
+        <a class="btn btn-sm btn-ghost" href="#/creator/${w.creator_id}">المتجر</a>
       </div>
       <div class="divider"></div>
       <div class="kv">
@@ -400,7 +400,7 @@ route('work/:id', async ({id}) => {
         <div><div class="k">الترخيص</div><div class="v">${esc(w.license || '—')}</div></div>
       </div>
       <div class="small muted" style="margin-top:8px;line-height:1.8">السعر ومدة التسليم تقدير لإعلان مشابه، مش تنفيذ لنفس الفيلم. التفاصيل النهائية بتتفق عليها مع المبدع قبل بدء الشغل.</div>
-      ${w.description ? `<div class="divider"></div><div class="small" style="line-height:1.8;color:#ded8c9">${esc(w.description)}</div>` : ''}
+      ${w.description ? `<div class="divider"></div><div class="small desc">${esc(w.description)}</div>` : ''}
     </div>
 
     <div class="actions">
