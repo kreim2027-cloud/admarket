@@ -1017,6 +1017,12 @@ route('request/:id', async ({id}) => {
   const isOwner = state.profile && state.profile.id === r.client_id;
   const isCreator = state.profile && state.profile.role === 'creator';
   const mine = (resp||[]).find(x => state.profile && x.creator_id === state.profile.id);
+  let myWorks = 0;
+  if(isCreator && !mine && r.status === 'open'){
+    const { count } = await sb.from('works').select('id', { count:'exact', head:true }).eq('creator_id', state.profile.id).eq('is_active', true);
+    myWorks = count || 0;
+  }
+  const canOffer = isCreator && !mine && r.status === 'open' && myWorks > 0;
 
   $('#app').innerHTML = topbar(meButton()) + `
     <a class="back" href="#/requests">‹ الطلبات المخصّصة</a>
@@ -1032,7 +1038,9 @@ route('request/:id', async ({id}) => {
       <div><div class="k">آخر موعد</div><div class="v">${r.deadline?dstr(r.deadline):'—'}</div></div></div>
       ${(r.attachments||[]).length ? `<div class="pill-list">${r.attachments.map(u => `<a class="att" href="${esc(u)}" target="_blank" rel="noopener"><img src="${esc(u)}" alt=""></a>`).join('')}</div>` : ''}
     </div>
-    ${isCreator && !mine && r.status === 'open' ? `<div class="panel"><h2 style="font-size:15px;margin-bottom:10px">قدّم عرضك</h2>
+    ${isCreator && !mine && r.status === 'open' && myWorks === 0 ? `<div class="panel"><div class="small" style="line-height:1.9;color:#ded8c9">لسه مالكش عمل منشور على المنصة. انشر عمل واحد على الأقل، وبعد كده تقدر تقدّم عرضك على طلبات العملاء.</div>
+      <div class="actions"><a class="btn btn-gold" href="#/upload">انشر عمل</a></div></div>` : ''}
+    ${canOffer ? `<div class="panel"><h2 style="font-size:15px;margin-bottom:10px">قدّم عرضك</h2>
       <div class="field"><label>رسالتك</label><textarea class="textarea" id="x-msg" placeholder="اشرح أسلوبك وما ستقدمه"></textarea></div>
       <div class="field"><label>سعرك (ج.م)</label><input class="input" id="x-price" type="number" min="0"></div>
       <div class="actions"><button class="btn btn-gold" id="x-send">إرسال العرض</button></div>
