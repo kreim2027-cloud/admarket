@@ -381,6 +381,7 @@ route('work/:id', async ({id}) => {
         <div><div class="k">نسبة العرض</div><div class="v">${esc(w.aspect_ratio || '—')}</div></div>
         <div><div class="k">الترخيص</div><div class="v">${esc(w.license || '—')}</div></div>
       </div>
+      <div class="small muted" style="margin-top:8px;line-height:1.8">السعر ومدة التسليم تقدير لإعلان مشابه، مش تنفيذ لنفس الفيلم. التفاصيل النهائية بتتفق عليها مع المبدع قبل بدء الشغل.</div>
       ${w.description ? `<div class="divider"></div><div class="small" style="line-height:1.8;color:#ded8c9">${esc(w.description)}</div>` : ''}
     </div>
 
