@@ -14,6 +14,9 @@ const CATEGORIES = [
 const CAT_BY_SLUG = {}; CATEGORIES.forEach(c => CAT_BY_SLUG[c.slug] = c);
 const CAT_BY_NAME = {}; CATEGORIES.forEach(c => CAT_BY_NAME[c.name] = c);
 const CATS = CATEGORIES.map(c => c.name);
+const CAT_IMG = { products:'img/cat-products.jpg', food:'img/cat-food.jpg', realestate:'img/cat-realestate.jpg', cars:'img/cat-cars.jpg', fashion:'img/cat-fashion.jpg', apps:'img/cat-apps.jpg' };
+const BUILD = '2026-12-11 16:50';
+window.BUILD_STAMP = BUILD;
 const STATUS_AR = { pending:'بانتظار القبول', accepted:'مقبول', delivered:'تم التسليم', completed:'مكتمل', cancelled:'ملغي', open:'مفتوح', paid:'مدفوع', rejected:'مرفوض' };
 const ROLE_AR = { creator:'مبدع', client:'عميل' };
 
@@ -200,17 +203,22 @@ function workCard(w, cm, st = {}){
   const c = cm[w.creator_id] || {};
   const s = st[w.creator_id];
   const poster = fileUrl(w.poster_path);
+  const isNew = w.created_at && (Date.now() - new Date(w.created_at).getTime()) < 14*864e5;
   return `<a class="wcard" href="#/work/${w.id}">
-    <div class="wthumb">
-      ${poster ? `<img src="${poster}" alt="${esc(w.title)}" loading="lazy">` : `<div class="ph">▶</div>`}
-      ${w.duration_sec ? `<span class="wbadge">${dur(w.duration_sec)}</span>` : ''}
-      ${w.technique ? `<span class="wtech">${esc(w.technique)}</span>` : ''}
+    <div class="poster">
+      ${poster ? `<img src="${poster}" alt="${esc(w.title)}" loading="lazy">` : `<div class="ph aspect-[4/5]"></div>`}
+      ${w.duration_sec ? `<span class="b-dur">${dur(w.duration_sec)}</span>` : ''}
+      ${isNew ? `<span class="b-new">جديد</span>` : ''}
+      <span class="b-save">☆</span>
     </div>
-    <div class="wbody">
-      <div class="wtitle">${esc(w.title)}</div>
-      <div class="wcreator"><span class="wava">${c.avatar_url ? `<img src="${esc(c.avatar_url)}">` : esc(initials(c.display_name))}</span>${esc(c.display_name || 'مبدع')}</div>
-      <div class="wrow"><span class="wprice">${egp(w.price_egp)}</span>${ratingBit(s)}</div>
-      <div class="wstats">${nf.format(w.views||0)} مشاهدة · تسليم ${w.delivery_days} يوم</div>
+    <div class="body">
+      <div class="title">${esc(w.title)}</div>
+      <div class="maker"><span class="ava">${c.avatar_url ? `<img src="${esc(c.avatar_url)}">` : esc(initials(c.display_name))}</span><span class="text-t12 text-muted">${esc(c.display_name || 'مبدع')}</span></div>
+      <div class="mt-s2 flex items-baseline justify-between gap-s2">
+        <span class="price">${egp(w.price_egp)}</span>
+        <span class="text-t12 text-muted">تسليم ${w.delivery_days} يوم</span>
+      </div>
+      <div class="stats">${nf.format(w.views||0)} مشاهدة${s && s.avg_rating ? ' · ★ ' + s.avg_rating : ''}</div>
     </div>
   </a>`;
 }
@@ -219,11 +227,11 @@ function featuredCard(w, cm){
   const c = cm[w.creator_id] || {};
   const poster = fileUrl(w.poster_path);
   return `<a class="fcard" href="#/work/${w.id}">
-    <div class="fthumb">${poster ? `<img src="${poster}" alt="${esc(w.title)}" loading="lazy">` : `<div class="ph">▶</div>`}
-      <span class="ftag">مميز</span></div>
+    <div class="fthumb">${poster ? `<img src="${poster}" alt="${esc(w.title)}" loading="lazy">` : `<div class="ph aspect-[4/5]"></div>`}
+      <span class="b-dur">${dur(w.duration_sec)}</span></div>
     <div class="fbody">
-      <div class="wtitle">${esc(w.title)}</div>
-      <div class="wrow"><span class="wprice">${egp(w.price_egp)}</span><span class="small muted">${esc(c.display_name||'')}</span></div>
+      <div class="title">${esc(w.title)}</div>
+      <div class="mt-s2 flex items-baseline justify-between"><span class="price">${egp(w.price_egp)}</span><span class="text-t12 text-muted">${esc(c.display_name||'')}</span></div>
     </div>
   </a>`;
 }
@@ -242,13 +250,15 @@ function categoryTiles(works){
   works.forEach(w => { if(!top[w.category]) top[w.category] = w; });
   return `<div class="tiles2">${CATEGORIES.map(c => {
     const w = top[c.name];
-    const poster = w ? fileUrl(w.poster_path) : null;
+    const poster = w ? fileUrl(w.poster_path) : (CAT_IMG[c.slug] || null);
     return `<a class="tile2" href="#/c/${c.slug}">
-      <div class="t2img">${poster ? `<img src="${poster}" alt="">` : `<span class="t2ph">${c.icon}</span>`}
-        <span class="t2shade"></span>
-        <span class="t2name">${esc(c.name)}</span>
-        <span class="t2count">${w ? '' : 'لا يوجد أعمال بعد'}</span>
-      </div>
+      ${poster ? `<img src="${poster}" alt="" loading="lazy">` : ''}
+      <span class="shade"></span>
+      <span class="cap">
+        <span class="rule"></span>
+        <span class="nm">${esc(c.name)}</span>
+        ${w ? '' : '<span class="empty">لا يوجد أعمال بعد</span>'}
+      </span>
     </a>`;
   }).join('')}</div>`;
 }
@@ -262,9 +272,13 @@ route('', async () => {
   const latest = sortWorks(all, 'newest', st);
 
   $('#app').innerHTML = topbar(meButton()) + `
-    <section class="askhead">
-      <h1>عايز تعمل إعلان لإيه؟</h1>
-      <p class="sub">اختار مجال إعلانك وشاهد نماذج أعمال حقيقية.</p>
+    <section class="hero2">
+      <img src="img/hero.jpg" alt="" loading="eager">
+      <span class="shade"></span>
+      <span class="cap">
+        <h1>عايز تعمل إعلان لإيه؟</h1>
+        <p class="tagline mt-s1">اختار مجال إعلانك وشاهد نماذج أعمال حقيقية.</p>
+      </span>
     </section>
     ${categoryTiles(all)}
     ${featured.length ? `<section class="feat">
